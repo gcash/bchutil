@@ -10,6 +10,7 @@ import (
 	"github.com/gcash/bchd/bchec"
 	"github.com/gcash/bchd/chaincfg"
 	. "github.com/gcash/bchutil"
+	"github.com/gcash/bchutil/base58"
 )
 
 func TestEncodeDecodeWIF(t *testing.T) {
@@ -66,6 +67,70 @@ func TestEncodeDecodeWIF(t *testing.T) {
 		}
 		if got := w.String(); got != test.encoded {
 			t.Errorf("NewWIF failed: want '%v', got '%v'", test.wif, got)
+		}
+	}
+}
+
+// TestDecodeWIFErrors checks that DecodeWIF rejects malformed private keys
+// rather than returning a key. These are the error paths of DecodeWIF, which
+// the encode decode test above does not exercise.
+func TestDecodeWIFErrors(t *testing.T) {
+	// A valid mainnet uncompressed WIF and a valid testnet compressed WIF.
+	const validUncompressed = "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+	const validCompressed = "cV1Y7ARUr9Yx7BR55nTdnR7ZXNJphZtCCMBTEZBJe1hXt2kB684q"
+
+	// mutate decodes a WIF, applies fn to the raw bytes and re-encodes it.
+	mutate := func(wif string, fn func([]byte) []byte) string {
+		return base58.Encode(fn(base58.Decode(wif)))
+	}
+
+	clone := func(b []byte) []byte {
+		return append([]byte(nil), b...)
+	}
+
+	tests := []struct {
+		name    string
+		wif     string
+		wantErr error
+	}{
+		{
+			name:    "one byte short",
+			wif:     mutate(validUncompressed, func(b []byte) []byte { return b[:len(b)-1] }),
+			wantErr: ErrMalformedPrivateKey,
+		},
+		{
+			name:    "two bytes long",
+			wif:     mutate(validUncompressed, func(b []byte) []byte { return append(clone(b), 0x00, 0x00) }),
+			wantErr: ErrMalformedPrivateKey,
+		},
+		{
+			name: "compression flag is not the compress magic",
+			wif: mutate(validCompressed, func(b []byte) []byte {
+				c := clone(b)
+				c[33] = 0x02
+				return c
+			}),
+			wantErr: ErrMalformedPrivateKey,
+		},
+		{
+			name: "checksum does not match the payload",
+			wif: mutate(validUncompressed, func(b []byte) []byte {
+				c := clone(b)
+				c[1] ^= 0x01
+				return c
+			}),
+			wantErr: ErrChecksumMismatch,
+		},
+	}
+
+	for _, test := range tests {
+		wif, err := DecodeWIF(test.wif)
+		if err != test.wantErr {
+			t.Errorf("DecodeWIF %q: want error %v, got %v", test.name, test.wantErr, err)
+			continue
+		}
+		if wif != nil {
+			t.Errorf("DecodeWIF %q: want nil WIF on error, got %v", test.name, wif)
 		}
 	}
 }
